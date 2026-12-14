@@ -43,7 +43,10 @@ internal sealed record SourceObservation(
     string? Revision,
     CheckoutState Checkout,
     WorktreeState Worktree,
-    IReadOnlyList<EvidenceFinding> Findings);
+    IReadOnlyList<EvidenceFinding> Findings)
+{
+    internal string? ConventionalAssemblyName { get; init; }
+}
 
 internal sealed record ArtifactObservation(
     SilicaSide Side,

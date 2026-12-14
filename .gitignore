@@ -11,3 +11,7 @@ Thumbs.db
 bin/
 obj/
 *.local.json
+
+# Desktop publish output and per-machine scan evidence
+/App/
+/Archive/

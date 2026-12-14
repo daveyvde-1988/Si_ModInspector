@@ -309,6 +309,12 @@ internal static partial class ArtifactReader
         };
     }
 
+    internal static ArtifactObservation? ReadCompiledCandidate(SilicaSide side, string path)
+    {
+        var (observation, isReference) = Inspect(side, ArtifactRole.Compiled, path);
+        return isReference ? null : observation;
+    }
+
     private static (ArtifactObservation Observation, bool IsReference) Inspect(SilicaSide side, ArtifactRole role, string path)
     {
         var findings = new List<EvidenceFinding>();

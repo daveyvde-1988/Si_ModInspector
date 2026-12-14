@@ -64,7 +64,8 @@ internal static class SourceReader
                     "A checkout exists above the configured source roots and was not assigned.", ancestor));
             }
 
-            if (HasDirectoryBuildFile(Path.GetDirectoryName(project)!, roots))
+            var includesDirectoryBuild = HasDirectoryBuildFile(Path.GetDirectoryName(project)!, roots);
+            if (includesDirectoryBuild)
             {
                 projectFindings.Add(new("project-directory-build-not-evaluated",
                     "A Directory.Build file applies and is not evaluated.", project));
@@ -83,7 +84,11 @@ internal static class SourceReader
                 state?.Revision,
                 state?.Checkout ?? CheckoutState.NoRepository,
                 state?.Worktree ?? WorktreeState.Unavailable,
-                projectFindings));
+                projectFindings)
+            {
+                ConventionalAssemblyName = declaration.UsesSdkAssemblyDefault && !includesDirectoryBuild
+                    ? Path.GetFileNameWithoutExtension(project) : null
+            });
         }
 
         findings.AddRange(checkouts.Where(checkout => !states.ContainsKey(checkout)).Select(checkout =>

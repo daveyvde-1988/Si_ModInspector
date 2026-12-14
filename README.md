@@ -1,8 +1,33 @@
 # Silica Mod Inspector
 
-Standalone development tool for the local Silica modding environment. The console reads the configured source, DLL and Steam locations, pairs each configured mod with its source project and compiled and installed artifacts, reports discrepancies, and classifies each installed artifact against the optional compatibility file as `VALIDATED`, `INCOMPATIBLE`, `REVIEW REQUIRED` or `UNKNOWN`.
+A read-only Windows tool for checking which installed Silica mods need attention after a game update. It detects the client and dedicated-server Steam builds, matches installed DLLs with local source and Release builds where the evidence supports an association, and compares actual managed API references with the applicable game assemblies.
 
-## Build, run and verify
+## Open the desktop app
+
+Double-click `App/Si.ModInspector.Desktop.exe` in the working repository. It starts a background scan automatically and can be launched from any working directory. The published app uses the installed .NET 10 Desktop Runtime and Git on `PATH`.
+
+The summary shows both builds, changes since a comparable scan, the number of mod candidates and how many have warnings or confirmed issues. Double-click a row to see source, DLL hashes, API findings, dependencies and historical changes. Use **Rescan**, **Copy results** or **Open archive** from the main window.
+
+Each scan creates a UTC-stamped folder in `Archive/` with `results.txt`, `scan.log` and `comparison.json`. The initial scan supplies evidence for the next run. Subsequent comparisons match the installation and available evidence, including game and native files, DLLs, dependencies and API findings for unchanged installed bytes. Incomplete evidence leaves prior usable observations available. Result files can still be saved when scanning fails. The application writes only its archive. Git ignores the archive, published app and `*.local.json` files.
+
+## Discovery and game API checks
+
+- The desktop app discovers Steam libraries from local Steam settings and known installation paths. Source discovery stays under direct project or checkout folders in each detected installation's `Silica-1283` and its `ClientMods` subfolder. It checks conventional Release DLL paths. A unique project identity or an SDK-default name corroborated by the matching Release DLL supports an automatic association. Ambiguous, nonstandard or missing locations appear in the report.
+- Game assemblies are inspected as metadata without loading target code. When the evidence is authoritative, a referenced assembly, type, method or field absent from the game can be reported as a static incompatibility. The method check compares signatures, including return and parameter shapes, and the field check compares declared types. Common inherited and forwarded types are considered. An unresolved base or catalog entry leaves a warning.
+- Server checks use the installed Mono managed files. Client checks use generated IL2CPP wrappers and track the installed native DLL and global metadata. A loader record matching the native DLL hash is partial evidence. Wrapper findings remain provisional because that record does not attest the metadata and generated outputs.
+- The scanner checks the existence of method names in simple typed, named Harmony declarations. Overload choice, split and dynamic patch declarations, reflection lookups, native behavior and runtime semantics require other evidence. An API match describes the inspected metadata.
+
+For exceptions, create `scan.local.json` next to `App/` using the input format below. Explicit lists of Steam libraries and source roots replace their discovered defaults when populated. Explicit mod mappings take precedence, and other installed candidates are still discovered. A compatibility file is optional. Only add an outcome when there is owner-confirmed runtime evidence.
+
+## Rebuild or run in a terminal
+
+To republish the desktop app from the repository root:
+
+```powershell
+dotnet publish -c Release desktop/Si.ModInspector.Desktop.csproj --self-contained false -o App
+```
+
+The original console entry point still accepts one explicit configuration path and produces a text report. Its optional runtime classification is based on the configured compatibility records.
 
 Use the .NET 10 SDK and have Git on `PATH`. From the repository root in PowerShell, run:
 

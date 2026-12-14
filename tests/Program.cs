@@ -27,7 +27,7 @@ Environment.SetEnvironmentVariable("GIT_CONFIG_GLOBAL", gitHome.Write("gitconfig
         name = Fixture
         email = fixture@example.invalid
     """));
-tests = [.. tests, .. SourceTests.All, .. ArtifactTests.All, .. SteamTests.All, .. ComparisonTests.All, .. ScanTests.All];
+tests = [.. tests, .. SourceTests.All, .. ArtifactTests.All, .. SteamTests.All, .. ComparisonTests.All, .. ScanTests.All, .. DesktopTests.All, .. GameApiTests.All];
 
 var failures = 0;
 foreach (var test in tests)

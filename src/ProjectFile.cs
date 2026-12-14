@@ -9,7 +9,10 @@ internal sealed record ProjectDeclaration(
     string? TargetFramework,
     SilicaSide? Side,
     string? SideEvidence,
-    IReadOnlyList<EvidenceFinding> Findings);
+    IReadOnlyList<EvidenceFinding> Findings)
+{
+    internal bool UsesSdkAssemblyDefault { get; init; }
+}
 
 /// <summary>Reads declared values from project XML. Nothing is evaluated by MSBuild.</summary>
 internal static class ProjectFile
@@ -55,13 +58,18 @@ internal static class ProjectFile
             framework = null;
         }
 
-        if (root.Descendants().Any(element => Is(element, "Import")))
+        var imports = root.Descendants().Any(element => Is(element, "Import"));
+        if (imports)
         {
             findings.Add(new("project-imports-not-evaluated", "Explicit imports are not evaluated.", path));
         }
 
         var (side, evidence) = InferSide(root, path, findings);
-        return new(assemblyName, version, framework, side, evidence, findings);
+        return new(assemblyName, version, framework, side, evidence, findings)
+        {
+            UsesSdkAssemblyDefault = (string?)root.Attribute("Sdk") == "Microsoft.NET.Sdk" && !imports
+                && !root.Descendants().Any(element => Is(element, "AssemblyName") || Is(element, "Sdk"))
+        };
     }
 
     private static ProjectDeclaration Unavailable(EvidenceFinding finding) => new(null, null, null, null, null, [finding]);

@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Si.ModInspector.Tests" />
+    <InternalsVisibleTo Include="Si.ModInspector.Desktop" />
   </ItemGroup>
 </Project>
