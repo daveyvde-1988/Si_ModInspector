@@ -13,7 +13,11 @@ internal static class ComparisonTests
         ("match: same-name candidates on one side are ambiguous", Ambiguous),
         ("match: the other side and unidentified files are ineligible", Ineligible),
         ("match: hash-equal pairs match and hash-different pairs are discrepant", HashPairs),
-        ("match: dirty checkouts and revision drift are source findings", SourceFindings),
+        ("match: source revision and declared version are separate findings", SourceFindings),
+        ("match: conflicting mappings cannot claim the same source or DLL", MappingClaims),
+        ("match: side-neutral source can be shared explicitly across sides", SourceSides),
+        ("compatibility: older records can establish drift despite incomplete newer records", OlderEvidence),
+
         ("compatibility: the classification matrix covers every rule", Matrix),
         ("compatibility: a validated artifact survives source drift", ValidatedDespiteSource)
     ];
@@ -126,33 +130,105 @@ internal static class ComparisonTests
 
     private static void SourceFindings()
     {
-        var dirty = Comparison.Compare(new ScanConfiguration { SchemaVersion = 1, Mods = [Mapping()] },
-            Inventory([Source(worktree: WorktreeState.Dirty)], [Artifact(SilicaSide.Client, ArtifactRole.Installed, @"C:\game\Mods\Mod.dll", sha: HashA)]),
-            []).Mods.Single();
-        HasCode(dirty.Discrepancies, "source-dirty");
-
-        var drifted = Comparison.Compare(new ScanConfiguration { SchemaVersion = 1, Mods = [Mapping()] },
-            Inventory([Source(revision: new string('1', 40))],
-                [Artifact(SilicaSide.Client, ArtifactRole.Compiled, @"C:\out\Mod.dll", revision: new string('2', 40), sha: HashA),
-                    Artifact(SilicaSide.Client, ArtifactRole.Installed, @"C:\game\Mods\Mod.dll", sha: HashA)]),
-            []).Mods.Single();
+        var source = Source(revision: new string('1', 40)) with { DeclaredVersion = "1.2.3-beta" };
+        var compiled = Artifact(SilicaSide.Client, ArtifactRole.Compiled, @"C:\out\Mod.dll",
+            revision: new string('2', 40), version: "9.0.0.0") with { InformationalVersion = "1.2.3+abcdef" };
+        var config = new ScanConfiguration { SchemaVersion = 1, Mods = [Mapping()] };
+        var drifted = Comparison.Compare(config, Inventory([source], [compiled]), []).Mods.Single();
         HasCode(drifted.Discrepancies, "source-revision-differs");
+        HasCode(drifted.Discrepancies, "source-version-differs");
+        Contains(drifted.Discrepancies.Single(finding => finding.Code == "source-version-differs").Message,
+            "informational version");
+        Require(drifted.Discrepancies.All(finding => finding.Code != "source-dirty"), "Git state belongs to the repository.");
 
-        var project = new ScanConfiguration
-        {
-            SchemaVersion = 1,
-            Mods = [Mapping(projectPath: @"C:\elsewhere\Example.csproj")]
-        };
-        var unobserved = Comparison.Compare(project, Inventory([], []), []).Mods.Single();
-        HasCode(unobserved.Discrepancies, "project-not-observed");
+        var aligned = Comparison.Compare(config, Inventory(
+            [source with { DeclaredVersion = "1.2.3.0", Revision = compiled.RecordedRevision }], [compiled]), []).Mods.Single();
+        Require(aligned.Discrepancies.Count == 0, "Zero-padded versions and build metadata should not cause drift.");
 
-        var aligned = Comparison.Compare(new ScanConfiguration { SchemaVersion = 1, Mods = [Mapping()] },
-            Inventory([Source(revision: new string('2', 40))],
-                [Artifact(SilicaSide.Client, ArtifactRole.Compiled, @"C:\out\Mod.dll", revision: new string('2', 40), sha: HashA),
-                    Artifact(SilicaSide.Client, ArtifactRole.Installed, @"C:\game\Mods\Mod.dll", sha: HashA)]),
-            []).Mods.Single();
-        Require(aligned.Discrepancies.Count == 0, "Aligned revisions are not discrepant.");
+        var fallback = Comparison.Compare(config, Inventory(
+            [source with { DeclaredVersion = "1.2.3" }], [compiled with { InformationalVersion = null }]), []).Mods.Single();
+        HasCode(fallback.Discrepancies, "source-version-differs");
+        var unknown = Comparison.Compare(config, Inventory(
+            [source with { DeclaredVersion = null }], [compiled]), []).Mods.Single();
+        Require(unknown.Discrepancies.All(finding => finding.Code != "source-version-differs"), "Missing source version is not drift.");
+
+        var selected = config with { Mods = [Mapping(projectPath: @"C:\elsewhere\Example.csproj")] };
+        HasCode(Comparison.Compare(selected, Inventory(), []).Mods.Single().Discrepancies, "project-not-observed");
     }
+
+    private static void MappingClaims()
+    {
+        var source = Source();
+        var compiled = Artifact(SilicaSide.Client, ArtifactRole.Compiled, @"C:\out\Mod.dll");
+        var installed = Artifact(SilicaSide.Client, ArtifactRole.Installed, @"C:\game\Mods\Mod.dll");
+        var explicitMapping = Mapping(source.ProjectPath, compiled.Path, installed.Path);
+        var otherMapping = Mapping() with { ModId = "other" };
+        var configuration = new ScanConfiguration { SchemaVersion = 1, Mods = [explicitMapping, otherMapping] };
+        var inventory = Inventory([source], [compiled, installed]) with { Dependencies = [Dependency("loader", HashB)] };
+
+        foreach (var match in Comparison.Compare(configuration, inventory, [Record("pass")]).Mods)
+        {
+            Equal(match.Source.Basis, MatchBasis.Ambiguous, "contested project");
+            Equal(match.Compiled.Basis, MatchBasis.Ambiguous, "contested compiled artifact");
+            Equal(match.Installed.Basis, MatchBasis.Ambiguous, "contested installation");
+            Equal(match.Discrepancies.Count(finding => finding.Code == "mapping-conflict"), 3, "one finding per contested role");
+            Equal(match.Compatibility.State, CompatibilityState.Unknown, "contested installed evidence cannot validate");
+        }
+
+        // Two different roles can refer to the same file, and dependency paths can be reused.
+        var direct = installed with { Role = ArtifactRole.Compiled };
+        var legitimate = Comparison.Compare(configuration with { Mods = [Mapping()] },
+            inventory with { Artifacts = [direct, installed] }, [Record("pass")]).Mods.Single();
+        Equal(legitimate.Compatibility.State, CompatibilityState.Validated, "role sharing");
+    }
+
+    private static void SourceSides()
+    {
+        var source = Source();
+        var compiled = Artifact(SilicaSide.Client, ArtifactRole.Compiled, @"C:\out\Mod.dll");
+        var client = Mapping(projectPath: source.ProjectPath, compiledPath: compiled.Path);
+        var server = client with { Side = SilicaSide.DedicatedServer };
+        var config = new ScanConfiguration { SchemaVersion = 1, Mods = [client, server] };
+        var shared = Comparison.Compare(config,
+            Inventory([source], [compiled, compiled with { Side = SilicaSide.DedicatedServer }]), []).Mods;
+        Require(shared.All(match => match.Source.Basis == MatchBasis.ExplicitSelector
+            && match.Compiled.Basis == MatchBasis.ExplicitSelector), "Shared explicit build inputs are legitimate.");
+
+        var inference = config with { Mods = [client with { ProjectPath = null }, server with { ProjectPath = null }] };
+        Require(Comparison.Compare(inference, Inventory([source]), []).Mods.All(match => match.Source.Basis == MatchBasis.Ambiguous),
+            "Cross-side claims need explicit shared mappings.");
+        var unambiguous = Comparison.Compare(inference with { Mods = [inference.Mods[1]] }, Inventory([source]), []).Mods.Single();
+        Equal(unambiguous.Source.Basis, MatchBasis.UniqueCandidate, "a side-neutral source is eligible for the server");
+        var conflicting = source with { Findings = [new("project-side-conflicting", "Conflicting side evidence")] };
+        Equal(Comparison.Compare(config, Inventory([conflicting]), []).Mods[0].Source.Basis, MatchBasis.Ambiguous,
+            "conflicting side evidence cannot become unknown side");
+        var clientSource = source with { Side = SilicaSide.Client };
+        var serverMatch = Comparison.Compare(config, Inventory([clientSource]), []).Mods[1];
+        Equal(serverMatch.Source.Basis, MatchBasis.Ambiguous, "explicit opposite side");
+        HasCode(serverMatch.Discrepancies, "project-side-mismatch");
+    }
+
+    private static void OlderEvidence()
+    {
+        var mapping = Mapping() with
+        {
+            Dependencies = [Mapping().Dependencies[0], new() { DependencyId = "missing", Path = @"C:\game\Missing.dll" }]
+        };
+        var inventory = Inventory(artifacts: [Artifact(SilicaSide.Client, ArtifactRole.Installed, @"C:\game\Mods\Mod.dll")])
+            with { Dependencies = [Dependency("loader", HashB), Dependency("missing", null)] };
+        var config = new ScanConfiguration { SchemaVersion = 1, Mods = [mapping] };
+        var newer = Record("newer", dependencies: [("loader", HashB), ("missing", HashC)])
+            with { ValidationDate = new(2026, 12, 14) };
+        var older = Record("older-change", dependencies: [("loader", HashC), ("missing", HashC)]);
+        var middle = newer with { RecordId = "middle-build", BuildId = "199", ValidationDate = new(2026, 12, 8) };
+        var result = Comparison.Compare(config, inventory, [newer, older]).Mods.Single().Compatibility;
+        Equal(result.State, CompatibilityState.ReviewRequired, "older known dependency drift");
+        Contains(result.Reason, "older-change");
+        var latestChange = Comparison.Compare(config, inventory, [older, newer, middle]).Mods.Single().Compatibility;
+        Equal(latestChange.State, CompatibilityState.ReviewRequired, "latest relevant drift");
+        Contains(latestChange.Reason, "middle-build");
+    }
+
 
     // Every row of the architecture's classification table, in order. The current tuple is
     // artifact HashA on build 200 with observed dependency 'loader' = HashB.
@@ -266,7 +342,7 @@ internal static class ComparisonTests
 
     private static GameObservation Game(SilicaSide side, string? buildId) => new(
         side, side == SilicaSide.Client ? "1494420" : "2738040", @"C:\steam\appmanifest.acf",
-        @"C:\steam\common\Silica", buildId, []);
+        @"C:\game", buildId, []);
 
     private static DependencyObservation Dependency(string id, string? sha) => new(
         SilicaSide.Client, "example", id, $@"C:\game\{id}.dll", sha, []);

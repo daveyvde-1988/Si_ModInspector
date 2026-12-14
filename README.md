@@ -40,11 +40,15 @@ The report is designed to be the source of the values you copy by hand:
 3. From the report's mod section, copy the installed artifact's `sha256`, the side's current game build, and each dependency's `sha256` into a new record with a unique `recordId`, the mod's `modId` and side, the matching `appId`, `outcome`, `validationDate`, `scenario` and `evidenceReference`. Keep the record's dependency ID set identical to the mapping's `dependencies` entries; a different set is not comparable and cannot validate the tuple.
 4. Re-run the scan. The mod should now report `VALIDATED` or `INCOMPATIBLE` for that exact tuple. The scan never writes to the compatibility file.
 
-Classification precedence: an ambiguous artifact, unresolved build, or conflicting records is `UNKNOWN`; an exact tuple match then yields the recorded outcome; the same artifact with a known build or dependency change against a successful record is `REVIEW REQUIRED`; anything else is `UNKNOWN` with the evidence needed to refine it.
+Classification precedence: an ambiguous artifact, unresolved build, or conflicting records is `UNKNOWN`; an exact tuple match then yields the recorded outcome; the same artifact with a known build or dependency change against a successful record is `REVIEW REQUIRED`, citing the newest comparable success that demonstrates a change; anything else is `UNKNOWN` with the evidence needed to refine it.
 
 ## The report
 
-The report lists both game sides and their build evidence, then the raw inventory (source projects, DLLs, dependencies, location findings), then one section per configured mod with its matched source and compiled and installed artifacts, how each was matched (explicit selector, unique assembly name, ambiguous or unpaired), discrepancy findings such as a dirty checkout, source/compiled revision drift or a compiled/installed hash difference, and the compatibility state with its reason. Unmatched observations follow so nothing observed goes unreported. Output is stable for fixed inputs and contains no timestamp.
+The report shows both Steam game builds and the observed repositories, projects, DLLs, and dependencies. Git worktree status applies to the whole repository. Each configured mod then lists its source and DLL matches, version or revision discrepancies, compiled-versus-installed SHA-256 comparison, and compatibility state with the reason. Unmatched observations appear at the end. Output is stable for fixed inputs and contains no timestamp.
+
+An exact selector takes precedence over assembly-name matching for its mapping. Conflicting claims on the same project or DLL are reported as ambiguous. Two sides can share a source project with no conflicting side evidence, or a compiled DLL, by explicitly selecting it under the same mod ID on both sides. A conflict over the installed DLL leaves compatibility `UNKNOWN`.
+
+Declared project `Version` is compared with the compiled DLL's version separately from its Git revision. The comparison prefers the version in the DLL's informational metadata and ignores build metadata after `+`. It falls back to the numeric assembly version when the project version has no prerelease suffix and the informational version is unavailable or unparseable.
 
 ## What a scan reads
 
@@ -56,10 +60,12 @@ Configure only locations you trust. A scan reads files and runs read-only Git qu
 | Project files | Reports literal, unconditional `AssemblyName`, `Version` and `TargetFramework`. Conditions and expressions are left unresolved. |
 | Git | Git's ownership check applies; add `safe.directory` yourself if you want a rejected checkout inspected. Worktree status is unavailable when a clean or process filter is assigned to a tracked file, and cannot be clean when the checkout has submodules. |
 | Compiled roots | Reads `*.dll` recursively, skipping `obj`, `ref`, `refint` and reference assemblies. Point these at the intended output folder, such as `bin/Release/net6.0`. |
-| Installed mods | Reads top-level `Mods/*.dll` in each resolved installation. Subfolders holding DLLs are reported and not read; an explicit `installedPath` can select one. |
+| Installed mods | Reads DLL candidates under the detected installation's `Mods` directory. An explicit `installedPath` must select an inventoried DLL in that installation. Reparse points in the installed tree are skipped. |
 | Steam | Looks for each side's app manifest in `steamLibraries`. A side with several candidates stays unresolved until `selectedManifests` picks one. |
 
-The first scan after a build or restart can be much slower than later ones.
+A slow first scan followed by faster repeat scans was observed during development. The cause is unresolved.
+
+For MelonLoader 0.7.1, the Inspector includes nested folders and skips names starting with `~`. For 0.7.3, the first folder below `Mods` needs a `manifest.json` by default, and the Inspector reads the two subfolder settings in `UserData/Loader.cfg`. It skips excluded folders and nested `Plugins` and `UserLibs` trees. If it cannot establish the folder rules, it reports the gap and inventories the top level. This is a disk inventory. Actual loading also depends on the loader, launch options, and which assembly the loader selects.
 
 ## Repository layout
 

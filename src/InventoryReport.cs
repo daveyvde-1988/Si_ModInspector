@@ -14,6 +14,23 @@ internal static class InventoryReport
             Findings(output, game.Findings);
         }
 
+        Section(output, "Repositories");
+        foreach (var repository in inventory.Sources.Where(source => source.RepositoryRoot is not null)
+                     .GroupBy(source => source.RepositoryRoot, StringComparer.OrdinalIgnoreCase))
+        {
+            var state = repository.First();
+            output.WriteLine(Value(repository.Key));
+            Field(output, "checkout", $"{state.Checkout}, worktree {state.Worktree}");
+            Field(output, "branch", state.Branch);
+            Field(output, "revision", state.Revision);
+            if (state.Worktree == WorktreeState.Dirty)
+            {
+                output.WriteLine("  ! repository-dirty: The repository has uncommitted changes.");
+            }
+
+            Findings(output, state.Findings.Where(finding => finding.Code.StartsWith("git-", StringComparison.Ordinal)));
+        }
+
         Section(output, "Source projects");
         foreach (var source in inventory.Sources)
         {
@@ -24,11 +41,14 @@ internal static class InventoryReport
             Field(output, "target framework", source.DeclaredTargetFramework);
             Field(output, "side", source.Side is { } side ? $"{Side(side)} ({source.SideEvidence})" : null);
             Field(output, "repository", source.RepositoryRoot);
-            Field(output, "checkout", $"{source.Checkout}, worktree {source.Worktree}");
-            Field(output, "branch", source.Branch);
-            Field(output, "revision", source.Revision);
-            Findings(output, source.Findings);
+            if (source.RepositoryRoot is null)
+            {
+                Field(output, "checkout", source.Checkout.ToString());
+            }
+
+            Findings(output, source.Findings.Where(finding => !finding.Code.StartsWith("git-", StringComparison.Ordinal)));
         }
+
 
         Section(output, "DLLs");
         foreach (var artifact in inventory.Artifacts)
@@ -63,7 +83,7 @@ internal static class InventoryReport
     private static void Field(TextWriter output, string name, string? value) =>
         output.WriteLine($"  {name}: {Value(value)}");
 
-    private static void Findings(TextWriter output, IReadOnlyList<EvidenceFinding> findings)
+    private static void Findings(TextWriter output, IEnumerable<EvidenceFinding> findings)
     {
         foreach (var finding in findings)
         {

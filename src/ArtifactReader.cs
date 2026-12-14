@@ -62,14 +62,29 @@ internal static partial class ArtifactReader
 
         foreach (var game in games)
         {
-            if (game.InstallationPath is null)
+            var selections = configuration.Mods.Where(mod => mod.Side == game.Side)
+                .Select(mod => mod.InstalledPath).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
+            if (game.InstallationPath is { } installation)
             {
-                continue;
+                foreach (var path in InstalledDlls(game.Side, installation, findings))
+                {
+                    Add(game.Side, ArtifactRole.Installed, path, discovered: true);
+                }
             }
 
-            foreach (var path in InstalledDlls(Path.Combine(game.InstallationPath, "Mods"), findings))
+            foreach (var path in selections)
             {
-                Add(game.Side, ArtifactRole.Installed, path, discovered: true);
+                if (artifacts.ContainsKey((game.Side, ArtifactRole.Installed, path.ToUpperInvariant())))
+                {
+                    continue;
+                }
+
+                var message = game.InstallationPath is null
+                    ? "The configured installed DLL cannot be tied to a resolved game installation."
+                    : !IsUnderMods(game.InstallationPath, path)
+                        ? "The configured installed DLL is outside the detected game's Mods directory."
+                        : "The configured installed DLL was missing or outside the inventoried Mods layout.";
+                findings.Add(new("installed-path-unverified", message, path));
             }
         }
 
@@ -79,12 +94,8 @@ internal static partial class ArtifactReader
             {
                 Add(mod.Side, ArtifactRole.Compiled, mod.CompiledPath, discovered: false);
             }
-
-            if (mod.InstalledPath is not null)
-            {
-                Add(mod.Side, ArtifactRole.Installed, mod.InstalledPath, discovered: false);
-            }
         }
+
 
         var dependencies = configuration.Mods
             .SelectMany(mod => mod.Dependencies.Select(dependency => InspectDependency(mod, dependency)))
@@ -103,41 +114,161 @@ internal static partial class ArtifactReader
 
     private static bool IsDll(FileInfo file) => file.Extension.Equals(".dll", StringComparison.OrdinalIgnoreCase);
 
-    // Only top-level DLLs are inventoried; subfolders hold backups and disabled copies on this host.
-    private static string[] InstalledDlls(string mods, List<EvidenceFinding> findings)
+    internal static bool IsUnderMods(string installation, string path)
     {
+        var relative = Path.GetRelativePath(Path.Combine(installation, "Mods"), path);
+        return !Path.IsPathRooted(relative) && relative != ".."
+            && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            && Path.GetExtension(relative).Equals(".dll", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static IEnumerable<string> InstalledDlls(SilicaSide side, string installation, List<EvidenceFinding> findings)
+    {
+        var mods = Path.Combine(installation, "Mods");
         if (!Directory.Exists(mods))
         {
-            return []; // The game reader reports the missing directory for its side.
+            yield break; // The Steam reader reports this.
         }
 
-        try
+        if (IsReparsePoint(new DirectoryInfo(installation), findings)
+            || IsReparsePoint(new DirectoryInfo(mods), findings))
         {
-            var directory = new DirectoryInfo(mods);
-            foreach (var child in directory.GetDirectories().OrderBy(child => child.Name, StringComparer.OrdinalIgnoreCase))
+            yield break;
+        }
+
+        // Settings and folder rules affect only nested discovery. Top-level files are still inventoried.
+        var folders = new MelonFolders(side, installation, findings);
+        foreach (var (_, entries) in ScanFiles.Walk(mods, folders.Descend, findings))
+        {
+            foreach (var file in entries.OfType<FileInfo>().Where(IsDll))
             {
-                if (child.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                if (!IsReparsePoint(file, findings))
                 {
-                    findings.Add(new("reparse-point-skipped", "Directory reparse point was not followed.", child.FullName));
-                    continue;
+                    yield return file.FullName;
+                }
+            }
+        }
+    }
+
+    private static bool IsReparsePoint(FileSystemInfo entry, List<EvidenceFinding> findings)
+    {
+        if (!entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+        {
+            return false;
+        }
+
+        findings.Add(new("reparse-point-skipped", "Installed path is a reparse point and was not followed.", entry.FullName));
+        return true;
+    }
+
+
+    // These are the standard Mods layouts verified for the local 0.7.1 and 0.7.3 installations.
+    // The scan reports on disk locations and does not resolve a game's launch-time overrides.
+    private sealed class MelonFolders(SilicaSide side, string installation, List<EvidenceFinding> findings)
+    {
+        private readonly string mods = Path.Combine(installation, "Mods");
+        private (Version? Version, bool Disabled, bool RequireManifest)? rules;
+
+        internal bool Descend(DirectoryInfo child)
+        {
+            if (child.Name.StartsWith('~'))
+            {
+                return false;
+            }
+
+            if (child.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                return true; // Walk reports the junction here and skips it.
+            }
+
+            var (version, disabled, requireManifest) = rules ??= ReadRules();
+            if (disabled)
+            {
+                return false;
+            }
+
+            if (version is { Build: 1 })
+            {
+                return true;
+            }
+
+            if (child.Name.StartsWith('.') || child.Name is "Broken" or "Retired" or "Disabled" or "Plugins" or "UserLibs")
+            {
+                return false;
+            }
+
+            return !requireManifest || !child.Parent!.FullName.Equals(mods, StringComparison.OrdinalIgnoreCase)
+                || File.Exists(Path.Combine(child.FullName, "manifest.json"));
+        }
+
+        private (Version? Version, bool Disabled, bool RequireManifest) ReadRules()
+        {
+            var runtime = side == SilicaSide.Client ? "net6" : "net35";
+            var loader = Path.Combine(installation, "MelonLoader", runtime, "MelonLoader.dll");
+            var (artifact, _) = Inspect(side, ArtifactRole.Installed, loader);
+            if (artifact.AssemblyName != "MelonLoader" || !Version.TryParse(artifact.AssemblyVersion, out var version)
+                || version is not { Major: 0, Minor: 7, Build: 1 or 3 })
+            {
+                findings.Add(new("mods-subfolders-unverified",
+                    "Nested Mods folders were omitted because the MelonLoader folder rules could not be established.", mods));
+                return (null, true, true);
+            }
+
+            if (version.Build == 1)
+            {
+                return (version, false, false);
+            }
+
+            var config = Path.Combine(installation, "UserData", "Loader.cfg");
+            try
+            {
+                var (content, changed) = ScanFiles.ReadStable(config, 1024 * 1024);
+                if (changed)
+                {
+                    throw new InvalidDataException("Loader settings changed during inspection.");
                 }
 
-                var nested = ScanFiles.Walk(child.FullName, _ => true, findings)
-                    .SelectMany(level => level.Entries.OfType<FileInfo>())
-                    .Count(IsDll);
-                if (nested > 0)
+                var settings = ReadFolderSettings(System.Text.Encoding.UTF8.GetString(content));
+                return (version,
+                    settings.GetValueOrDefault("disable_subfolder_load"),
+                    !settings.GetValueOrDefault("disable_subfolder_manifest"));
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return (version, false, true);
+            }
+            catch (Exception ex) when (ScanFiles.IsAccessError(ex) || ex is InvalidDataException)
+            {
+                findings.Add(new("mods-subfolders-unverified",
+                    $"Nested Mods folders were omitted because the folder settings could not be read: {ex.Message}", config));
+                return (version, true, true);
+            }
+        }
+
+        private static Dictionary<string, bool> ReadFolderSettings(string content)
+        {
+            var settings = new Dictionary<string, bool>(StringComparer.Ordinal);
+            var inLoader = false;
+            foreach (var line in content.TrimStart('\uFEFF').Split('\n'))
+            {
+                var value = line.Split('#', 2)[0].Trim();
+                if (value.StartsWith('['))
                 {
-                    findings.Add(new("mods-subfolder-not-inventoried",
-                        $"Subfolder holds {nested} DLL file(s) that were not inventoried.", child.FullName));
+                    inLoader = value == "[loader]";
+                }
+                else if (inLoader)
+                {
+                    var setting = value.Split('=', 2, StringSplitOptions.TrimEntries);
+                    if (setting[0] is "disable_subfolder_load" or "disable_subfolder_manifest"
+                        && (setting.Length != 2 || setting[1] is not ("true" or "false")
+                            || !settings.TryAdd(setting[0], setting[1] == "true")))
+                    {
+                        throw new InvalidDataException($"Invalid or duplicate setting '{setting[0]}'.");
+                    }
                 }
             }
 
-            return directory.GetFiles().Where(IsDll).Select(file => file.FullName).ToArray();
-        }
-        catch (Exception ex) when (ScanFiles.IsAccessError(ex))
-        {
-            findings.Add(new("directory-unreadable", $"Cannot list directory: {ex.Message}", mods));
-            return [];
+            return settings;
         }
     }
 
@@ -157,6 +288,7 @@ internal static partial class ArtifactReader
 
         return new(mod.Side, mod.ModId, dependency.DependencyId, dependency.Path, hash, findings);
     }
+
 
     // Allowing only shared reads keeps the hashed bytes and the parsed metadata identical.
     private static FileStream Open(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.Read);

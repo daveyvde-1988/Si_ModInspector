@@ -44,8 +44,9 @@ internal static class ComparisonReport
         if (mod.Source.Source is { } source)
         {
             output.WriteLine($"    {Value(source.ProjectPath)}");
-            output.WriteLine($"    checkout {source.Checkout}, worktree {source.Worktree}, " +
-                $"branch {Value(source.Branch)}, revision {Value(source.Revision)}");
+            Field(output, "repository", source.RepositoryRoot);
+            Field(output, "declared version", source.DeclaredVersion);
+            Field(output, "revision", source.Revision);
         }
         else if (mod.Source.Candidates.Count > 0)
         {

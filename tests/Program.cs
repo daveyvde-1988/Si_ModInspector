@@ -52,7 +52,7 @@ static void EmptyConfiguration()
     var config = fixture.Write("scan.json", """{"schemaVersion":1}""");
     var result = Run(config);
     Require(result.ExitCode == 0 && result.Error.Length == 0, "Empty configuration should succeed.");
-    Contains(result.Output, "matching and compatibility classification (Milestone 3)");
+    Contains(result.Output, "read-only inventory and compatibility classification (V1)");
     Contains(result.Output, "0 source projects, 0 DLLs, 0 game installations observed");
     Contains(result.Output, "No compatibility file configured");
 }

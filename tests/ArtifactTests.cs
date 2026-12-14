@@ -13,7 +13,9 @@ internal static class ArtifactTests
         ("artifact: informational version suffixes are recognized strictly", RevisionSuffixes),
         ("artifact: native, damaged, locked and missing files stay isolated", BadFiles),
         ("artifact: compiled discovery ignores intermediate and reference output", CompiledDiscovery),
-        ("artifact: installed discovery is per side and top level only", Installed),
+        ("artifact: installed discovery follows the verified MelonLoader folder layouts", Installed),
+        ("artifact: installed selectors cannot borrow a different installation", InstalledSelectors),
+
         ("artifact: dependency files are hashed per mapping", Dependencies)
     ];
 
@@ -154,23 +156,70 @@ internal static class ArtifactTests
     {
         using var fixture = new Fixture();
         fixture.Copy(FixtureDll, "client/Mods/Same.dll");
+        fixture.Copy(FixtureDll, "client/Mods/Package/Nested/Valid.dll");
+        fixture.Copy(FixtureDll, "client/Mods/Loose/NotByDefault.dll");
+        fixture.Copy(FixtureDll, "client/Mods/Package/Disabled/Old.dll");
+        fixture.Copy(FixtureDll, "client/Mods/Package/Plugins/Plugin.dll");
+        fixture.Write("client/Mods/Package/manifest.json", "{}");
+        Emit(fixture.Full("client/MelonLoader/net6/MelonLoader.dll"), "MelonLoader", null, version: new(0, 7, 3));
+        Emit(fixture.Full("server/MelonLoader/net35/MelonLoader.dll"), "MelonLoader", null, version: new(0, 7, 1));
         Emit(fixture.Full("server/Mods/Same.dll"), "ArtifactFixture", null);
+        fixture.Copy(FixtureDll, "server/Mods/Package/Nested/Valid.dll");
         fixture.Copy(FixtureDll, "server/Mods/~disabled/Old.dll");
         fixture.Write("server/Mods/notes.txt", "not a DLL");
 
-        var scan = ArtifactReader.Read(new() { SchemaVersion = 1 },
+        GameObservation[] games =
         [
             new(SilicaSide.Client, "1494420", null, fixture.Full("client"), "1", []),
             new(SilicaSide.DedicatedServer, "2738040", null, fixture.Full("server"), "2", [])
-        ]);
-
-        Equal(scan.Artifacts.Count, 2, "top-level DLLs");
+        ];
+        ArtifactScan Scan() => ArtifactReader.Read(new() { SchemaVersion = 1 }, games);
+        var scan = Scan();
+        Equal(scan.Artifacts.Count, 4, "top-level and eligible nested DLLs");
         Require(scan.Artifacts.All(a => a.Role == ArtifactRole.Installed), "Installed role.");
-        Equal(scan.Artifacts[0].Side, SilicaSide.Client, "client side");
-        Equal(scan.Artifacts[1].Side, SilicaSide.DedicatedServer, "server side");
-        Require(scan.Artifacts[0].Sha256 != scan.Artifacts[1].Sha256, "Different bytes must have different hashes.");
-        HasCode(scan.Findings, "mods-subfolder-not-inventoried");
+        Equal(scan.Artifacts.Count(a => a.Side == SilicaSide.Client && Path.GetFileName(a.Path) == "Valid.dll"), 1, "client manifest");
+        Equal(scan.Artifacts.Count(a => a.Side == SilicaSide.DedicatedServer && Path.GetFileName(a.Path) == "Valid.dll"), 1, "server recursion");
+        Require(scan.Artifacts.Where(a => Path.GetFileName(a.Path) == "Same.dll").Select(a => a.Sha256).Distinct().Count() == 2,
+            "Different bytes on the two sides must have different hashes.");
+
+        fixture.Write("client/UserData/Loader.cfg", "[loader]\ndisable_subfolder_manifest = true # override\n");
+        Equal(Scan().Artifacts.Count, 5, "client manifest override");
+        fixture.Write("client/UserData/Loader.cfg", "[loader]\ndisable_subfolder_load = true\n");
+        Equal(Scan().Artifacts.Count, 3, "client nested loading disabled");
+        fixture.Write("client/UserData/Loader.cfg", "[loader]\ndisable_subfolder_load = perhaps\n");
+        var malformed = Scan();
+        Equal(malformed.Artifacts.Count, 3, "malformed settings leave top-level inventory usable");
+        HasCode(malformed.Findings, "mods-subfolders-unverified");
     }
+
+    private static void InstalledSelectors()
+    {
+        using var fixture = new Fixture();
+        var installed = fixture.Copy(FixtureDll, "first/Mods/Actual.dll");
+        var other = fixture.Copy(FixtureDll, "second/Mods/Other.dll");
+        var prefixSibling = fixture.Copy(FixtureDll, "first/Mods-old/Old.dll");
+        var client = new GameObservation(SilicaSide.Client, "1494420", null, fixture.Full("first"), "100", []);
+        var config = new ScanConfiguration
+        {
+            SchemaVersion = 1,
+            Mods = [new() { ModId = "m", DisplayLabel = "M", Side = SilicaSide.Client, AssemblyName = "ArtifactFixture" }]
+        };
+
+        foreach (var path in new[] { other, prefixSibling })
+        {
+            var selected = config with { Mods = [config.Mods[0] with { InstalledPath = path }] };
+            var scan = ArtifactReader.Read(selected, [client]);
+            Equal(scan.Artifacts.Single().Path, installed, "only the resolved installation was inspected");
+            HasCode(scan.Findings, "installed-path-unverified");
+            var result = Comparison.Compare(selected, new([], scan.Artifacts, [], [client], scan.Findings), []).Mods.Single();
+            Equal(result.Installed.Basis, MatchBasis.Unmatched, "outside selector cannot fall back to another DLL");
+            Equal(result.Compatibility.State, CompatibilityState.Unknown, "ineligible installed path");
+        }
+
+        var valid = config with { Mods = [config.Mods[0] with { InstalledPath = installed }] };
+        Require(ArtifactReader.Read(valid, [client]).Findings.Count == 0, "In-installation selector should be accepted.");
+    }
+
 
     private static void Dependencies()
     {
@@ -208,9 +257,9 @@ internal static class ArtifactTests
 
     private static string Sha(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
 
-    internal static void Emit(string path, string name, string? informational, bool referenceAssembly = false)
+    internal static void Emit(string path, string name, string? informational, bool referenceAssembly = false, Version? version = null)
     {
-        var assembly = new PersistedAssemblyBuilder(new AssemblyName(name) { Version = new(1, 0, 0, 0) }, typeof(object).Assembly);
+        var assembly = new PersistedAssemblyBuilder(new AssemblyName(name) { Version = version ?? new(1, 0, 0, 0) }, typeof(object).Assembly);
         assembly.DefineDynamicModule(name).DefineType($"{name}.Marker", TypeAttributes.Public).CreateType();
         if (informational is not null)
         {

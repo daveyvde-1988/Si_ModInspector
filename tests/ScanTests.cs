@@ -87,8 +87,9 @@ internal static class ScanTests
             """;
         var baseline = fixture.Write("baseline.json", Baseline("100"));
 
+        fixture.Write("source/client-mod/Other.csproj", "<Project />");
+        var before = fixture.Snapshot();
         var first = Run(config);
-        var before = File.ReadAllBytes(baseline);
         var second = Run(config);
         Equal(second, first, "repeated output");
         foreach (var expected in new[]
@@ -97,7 +98,7 @@ internal static class ScanTests
                      "source: unique assembly name match",
                      "compiled and installed hashes match.",
                      "compatibility: VALIDATED — Record 'first' validated this exact tuple on 2026-12-01: Fresh campaign",
-                     "! source-dirty",
+                     "! repository-dirty",
                      "Mod Server Mod (server-mod) — dedicatedServer",
                      "compatibility: UNKNOWN — No installed artifact",
                      "client (app 1494420): build 100",
@@ -106,7 +107,8 @@ internal static class ScanTests
         {
             Contains(first, expected);
         }
-        Require(before.SequenceEqual(File.ReadAllBytes(baseline)), "The scan changed the baseline.");
+        Require(before.SequenceEqual(fixture.Snapshot()), "The scan changed an input or the baseline.");
+        Equal(first.Split("! repository-dirty").Length - 1, 1, "one dirty finding for both projects");
 
         // A known change in the recorded game build prompts review on the next scan.
         File.WriteAllText(baseline, Baseline("99"));
