@@ -1,6 +1,6 @@
 # Silica Mod Inspector
 
-Standalone development tool for the local Silica modding environment. The Milestone 2 console reads the configured source, DLL and Steam locations and lists what it observes. It does not yet match observations, compare them or classify compatibility; its report labels this mode as inventory only.
+Standalone development tool for the local Silica modding environment. The console reads the configured source, DLL and Steam locations, pairs each configured mod with its source project and compiled and installed artifacts, reports discrepancies, and classifies each installed artifact against the optional compatibility file as `VALIDATED`, `INCOMPATIBLE`, `REVIEW REQUIRED` or `UNKNOWN`.
 
 ## Build, run and verify
 
@@ -31,6 +31,21 @@ Use `client` or `dedicatedServer` for side. Paths are absolute or relative to th
 
 A compatibility file contains a `records` array. Use the installed DLL's SHA-256, the app ID as a string (`1494420` for client, `2738040` for dedicated server), the installed build ID as a decimal string, and the dependency hashes confirmed for the scenario. Supply an explicit `dependencies` array, which may be empty when appropriate. Keep a unique `recordId` and record `validated` or `incompatible` only with owner-confirmed runtime evidence. See the [synthetic record](examples/compatibility.example.json) for all fields.
 
+## Recording a compatibility record
+
+The report is designed to be the source of the values you copy by hand:
+
+1. Run a scan with a `mods` mapping for the mod, including every `dependencies` entry whose file you consider part of the validated scenario.
+2. Perform or identify the owner-confirmed runtime validation.
+3. From the report's mod section, copy the installed artifact's `sha256`, the side's current game build, and each dependency's `sha256` into a new record with a unique `recordId`, the mod's `modId` and side, the matching `appId`, `outcome`, `validationDate`, `scenario` and `evidenceReference`. Keep the record's dependency ID set identical to the mapping's `dependencies` entries; a different set is not comparable and cannot validate the tuple.
+4. Re-run the scan. The mod should now report `VALIDATED` or `INCOMPATIBLE` for that exact tuple. The scan never writes to the compatibility file.
+
+Classification precedence: an ambiguous artifact, unresolved build, or conflicting records is `UNKNOWN`; an exact tuple match then yields the recorded outcome; the same artifact with a known build or dependency change against a successful record is `REVIEW REQUIRED`; anything else is `UNKNOWN` with the evidence needed to refine it.
+
+## The report
+
+The report lists both game sides and their build evidence, then the raw inventory (source projects, DLLs, dependencies, location findings), then one section per configured mod with its matched source and compiled and installed artifacts, how each was matched (explicit selector, unique assembly name, ambiguous or unpaired), discrepancy findings such as a dirty checkout, source/compiled revision drift or a compiled/installed hash difference, and the compatibility state with its reason. Unmatched observations follow so nothing observed goes unreported. Output is stable for fixed inputs and contains no timestamp.
+
 ## What a scan reads
 
 Configure only locations you trust. A scan reads files and runs read-only Git queries; it does not load inspected assemblies, evaluate MSBuild, fetch, or write to any input. Gaps are reported as findings for the affected path or side, and the exit code stays 0.
@@ -54,7 +69,7 @@ The first scan after a build or restart can be much slower than later ones.
 - [SourceReader.cs](src/SourceReader.cs), [ProjectFile.cs](src/ProjectFile.cs) and [GitClient.cs](src/GitClient.cs) read projects and checkouts.
 - [ArtifactReader.cs](src/ArtifactReader.cs) hashes DLLs and reads managed metadata, including configured dependency files.
 - [SteamReader.cs](src/SteamReader.cs) and [KeyValues.cs](src/KeyValues.cs) read Steam app manifests.
-- [InventoryScanner.cs](src/InventoryScanner.cs) combines the readers and [InventoryReport.cs](src/InventoryReport.cs) lists their observations.
+- [InventoryScanner.cs](src/InventoryScanner.cs) combines the readers, [InventoryReport.cs](src/InventoryReport.cs) lists their observations, [Comparison.cs](src/Comparison.cs) matches mods and classifies compatibility without file I/O, and [ComparisonReport.cs](src/ComparisonReport.cs) renders the mod sections.
 - [Application.cs](src/Application.cs) orchestrates input loading and the report.
 - [tests/](tests/) contains the fixture harness and its compiled [fixture project](tests/fixtures/ArtifactFixture/), and [examples/](examples/) contains synthetic inputs.
 

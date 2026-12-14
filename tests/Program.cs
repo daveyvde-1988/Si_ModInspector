@@ -27,7 +27,7 @@ Environment.SetEnvironmentVariable("GIT_CONFIG_GLOBAL", gitHome.Write("gitconfig
         name = Fixture
         email = fixture@example.invalid
     """));
-tests = [.. tests, .. SourceTests.All, .. ArtifactTests.All, .. SteamTests.All, .. ScanTests.All];
+tests = [.. tests, .. SourceTests.All, .. ArtifactTests.All, .. SteamTests.All, .. ComparisonTests.All, .. ScanTests.All];
 
 var failures = 0;
 foreach (var test in tests)
@@ -52,7 +52,7 @@ static void EmptyConfiguration()
     var config = fixture.Write("scan.json", """{"schemaVersion":1}""");
     var result = Run(config);
     Require(result.ExitCode == 0 && result.Error.Length == 0, "Empty configuration should succeed.");
-    Contains(result.Output, "inventory only (Milestone 2)");
+    Contains(result.Output, "matching and compatibility classification (Milestone 3)");
     Contains(result.Output, "0 source projects, 0 DLLs, 0 game installations observed");
     Contains(result.Output, "No compatibility file configured");
 }

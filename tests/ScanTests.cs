@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Si.ModInspector;
 using static Check;
 
@@ -5,7 +6,8 @@ internal static class ScanTests
 {
     internal static (string, Action)[] All =>
     [
-        ("scan: all readers report together, repeatably and read-only", MixedScan)
+        ("scan: all readers report together, repeatably and read-only", MixedScan),
+        ("scan: both sides classify in a mixed-success scan and the baseline re-reads", MixedSuccess)
     ];
 
     private static void MixedScan()
@@ -47,6 +49,70 @@ internal static class ScanTests
             Contains(first, expected);
         }
         Require(!first.Contains('\u001b'), "Control characters from inspected files reached the report.");
+    }
+
+    // Both sides resolve; the client tuple is validated while its source changed and the server
+    // mod has no artifacts. The known build change in the baseline then prompts review.
+    private static void MixedSuccess()
+    {
+        using var fixture = new Fixture();
+        var repository = SourceTests.Repository(fixture, "source/client-mod");
+        fixture.Write("source/client-mod/Example.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><AssemblyName>ArtifactFixture</AssemblyName><Version>1.2.0</Version>
+                <TargetFramework>netstandard2.1</TargetFramework></PropertyGroup>
+            </Project>
+            """); // A source change on top of the committed checkout.
+        SteamTests.Install(fixture, "steamapps", "1494420", "Silica", "100");
+        SteamTests.Install(fixture, "steamapps", "2738040", "Silica Dedicated Server", "200");
+        var built = fixture.Copy(Path.Combine(AppContext.BaseDirectory, "ArtifactFixture.dll"), "build/ClientMod.dll");
+        var installed = fixture.Copy(built, "steamapps/common/Silica/Mods/ClientMod.dll");
+        var hash = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(built)));
+
+        var config = fixture.Write("scan.json", """
+            {"schemaVersion":1,"sourceRoots":["source"],
+             "compiledOutputRoots":[{"side":"client","path":"build"}],
+             "steamLibraries":["steamapps"],
+             "mods":[
+               {"modId":"client-mod","displayLabel":"Client Mod","side":"client","assemblyName":"ArtifactFixture",
+                "compiledPath":"build/ClientMod.dll","installedPath":"steamapps/common/Silica/Mods/ClientMod.dll"},
+               {"modId":"server-mod","displayLabel":"Server Mod","side":"dedicatedServer","assemblyName":"ServerMod"}
+             ],
+             "compatibilityFile":"baseline.json"}
+            """);
+        string Baseline(string buildId) => $$"""
+            {"schemaVersion":1,"records":[{"recordId":"first","modId":"client-mod","side":"client","appId":"1494420",
+             "artifactSha256":"{{hash}}","buildId":"{{buildId}}","dependencies":[],"outcome":"validated",
+             "validationDate":"2026-12-01","scenario":"Fresh campaign","evidenceReference":"Owner note"}]}
+            """;
+        var baseline = fixture.Write("baseline.json", Baseline("100"));
+
+        var first = Run(config);
+        var before = File.ReadAllBytes(baseline);
+        var second = Run(config);
+        Equal(second, first, "repeated output");
+        foreach (var expected in new[]
+                 {
+                     "Mod Client Mod (client-mod) — client",
+                     "source: unique assembly name match",
+                     "compiled and installed hashes match.",
+                     "compatibility: VALIDATED — Record 'first' validated this exact tuple on 2026-12-01: Fresh campaign",
+                     "! source-dirty",
+                     "Mod Server Mod (server-mod) — dedicatedServer",
+                     "compatibility: UNKNOWN — No installed artifact",
+                     "client (app 1494420): build 100",
+                     "dedicatedServer (app 2738040): build 200"
+                 })
+        {
+            Contains(first, expected);
+        }
+        Require(before.SequenceEqual(File.ReadAllBytes(baseline)), "The scan changed the baseline.");
+
+        // A known change in the recorded game build prompts review on the next scan.
+        File.WriteAllText(baseline, Baseline("99"));
+        var third = Run(config);
+        Contains(third, "compatibility: REVIEW REQUIRED");
+        Contains(third, "validated this artifact on build 99; the current build is 100.");
     }
 
     private static string Run(string config)

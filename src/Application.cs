@@ -26,7 +26,8 @@ internal static class Application
         var findings = new List<EvidenceFinding>();
         var baseline = LoadBaseline(configuration.CompatibilityFile, findings);
         var inventory = InventoryScanner.Scan(configuration);
-        WriteReport(output, configuration, inventory, baseline, findings);
+        var comparison = Comparison.Compare(configuration, inventory, baseline?.Records ?? []);
+        WriteReport(output, configuration, inventory, baseline, comparison, findings);
         return 0;
     }
 
@@ -59,10 +60,10 @@ internal static class Application
 
     private static void WriteReport(
         TextWriter output, ScanConfiguration configuration, Inventory inventory,
-        CompatibilityFile? baseline, IReadOnlyList<EvidenceFinding> findings)
+        CompatibilityFile? baseline, ComparisonResult comparison, IReadOnlyList<EvidenceFinding> findings)
     {
         output.WriteLine("Silica Mod Inspector");
-        output.WriteLine("Mode: inventory only (Milestone 2). Matching and compatibility classification are pending.");
+        output.WriteLine("Mode: matching and compatibility classification (Milestone 3).");
         output.WriteLine($"Configured locations: {configuration.SourceRoots.Length} source, " +
             $"{configuration.CompiledOutputRoots.Length} compiled output, {configuration.SteamLibraries.Length} Steam libraries.");
         output.WriteLine($"Inventory: {inventory.Sources.Count} source projects, {inventory.Artifacts.Count} DLLs, " +
@@ -76,5 +77,6 @@ internal static class Application
         }
 
         InventoryReport.Write(output, inventory);
+        ComparisonReport.Write(output, comparison);
     }
 }
