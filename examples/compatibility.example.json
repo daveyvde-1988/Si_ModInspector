@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "records": [
+    {
+      "recordId": "synthetic-client-test",
+      "modId": "example-mod",
+      "side": "client",
+      "appId": "1494420",
+      "artifactSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "buildId": "123",
+      "dependencies": [
+        {
+          "dependencyId": "example-loader",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ],
+      "outcome": "validated",
+      "validationDate": "2026-01-01",
+      "scenario": "Synthetic example scenario",
+      "evidenceReference": "Synthetic example owner note"
+    }
+  ]
+}

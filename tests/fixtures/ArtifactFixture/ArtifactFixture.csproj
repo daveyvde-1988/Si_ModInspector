@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Built by the test project and inspected as a file. Its values are asserted in ArtifactTests. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyVersion>4.5.6.0</AssemblyVersion>
+    <Version>1.2.3</Version>
+    <SourceRevisionId>0123456789abcdef0123456789abcdef01234567</SourceRevisionId>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <!-- The module initializer is the activation sentinel. -->
+    <NoWarn>$(NoWarn);CA2255</NoWarn>
+  </PropertyGroup>
+</Project>

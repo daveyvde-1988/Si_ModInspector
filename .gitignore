@@ -1,0 +1,13 @@
+# Local environment files
+.env
+.env.*
+
+# Desktop metadata
+Desktop.ini
+Thumbs.db
+.DS_Store
+
+# .NET build outputs and machine-local Inspector inputs
+bin/
+obj/
+*.local.json
