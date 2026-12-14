@@ -1,35 +1,59 @@
 # Silica Mod Inspector
 
-A read-only Windows tool for checking which installed Silica mods need attention after a game update. It detects the client and dedicated-server Steam builds, matches installed DLLs with local source and Release builds where the evidence supports an association, and compares actual managed API references with the applicable game assemblies.
+A read-only Windows tool for checking which installed Silica mods need attention after a game update. It detects the client and dedicated-server Steam builds, matches installed DLLs with local source and Release builds where the evidence supports an association, and compares actual managed API references with the applicable game assemblies. A computer with only the client or only the dedicated server is supported.
 
-## Open the desktop app
+## Download and run
 
-Double-click `App/Si.ModInspector.Desktop.exe` in the working repository. It starts a background scan automatically and can be launched from any working directory. The published app uses the installed .NET 10 Desktop Runtime and Git on `PATH`.
+The portable package is `SilicaModInspector-win-x64.zip`, built with [publish-portable.ps1](publish-portable.ps1). Extract it to a writable folder and double-click `Si.ModInspector.Desktop.exe`. It contains the .NET runtime, so users need neither .NET nor Git. Its [end-user notes](portable/README.txt) are included in the ZIP. The executable is not code-signed, so Windows SmartScreen can warn about a downloaded copy.
 
-The summary shows both builds, changes since a comparable scan, the number of mod candidates and how many have warnings or confirmed issues. Double-click a row to see source, DLL hashes, API findings, dependencies and historical changes. Use **Rescan**, **Copy results** or **Open archive** from the main window.
+The app starts a background scan automatically and can be launched from any working directory. The summary shows both builds, changes since a comparable scan, the number of mod candidates and how many have warnings or confirmed issues. Double-click a row to see source, DLL hashes, API findings, dependencies and historical changes. Use **Rescan**, **Copy results**, **Open archive** or **Configure paths** from the main window.
 
-Each scan creates a UTC-stamped folder in `Archive/` with `results.txt`, `scan.log` and `comparison.json`. The initial scan supplies evidence for the next run. Subsequent comparisons match the installation and available evidence, including game and native files, DLLs, dependencies and API findings for unchanged installed bytes. Incomplete evidence leaves prior usable observations available. Result files can still be saved when scanning fails. The application writes only its archive. Git ignores the archive, published app and `*.local.json` files.
+Each scan creates a UTC-stamped folder in `Archive/` with `results.txt`, `scan.log` and `comparison.json`. The initial scan supplies evidence for the next run. Subsequent comparisons match the installation and available evidence, including game and native files, DLLs, dependencies and API findings for unchanged installed bytes. Incomplete evidence leaves prior usable observations available. Result files can still be saved when scanning fails. The application writes only its archive and, when you save paths, `scan.local.json`.
+
+Both live beside the executable. In a source checkout, an executable published to `App/` keeps them at the repository root instead. Git ignores the archive, `App/`, `dist/` and `*.local.json` files.
+
+## Configure paths
+
+All paths are optional. Automatic discovery is the default, and the window marks each location **Automatic** or **Manual**. Saving rescans at once.
+
+| Setting | Effect of a manual value |
+| --- | --- |
+| Silica client folder, dedicated server folder | Replaces discovery for that side. An invalid folder produces a warning and no silent fallback. The build ID comes from a manifest in the folder (SteamCMD) or in its Steam library. Without one the folder is still inspected, the build is unknown and results are provisional. |
+| Steam libraries and other Silica locations | Added to the automatic libraries. A standalone Silica folder is used for its side when no other installation is found. |
+| Mod source folders | Added to the automatically discovered checkouts. Any folder layout works. |
+| Compiled mod output folders | Added to the conventional Release paths, per side. |
+
+**Use automatic discovery** removes all manual paths when saved. Settings the window does not edit, such as `mods` or `compatibilityFile`, are kept. A settings file that cannot be read is copied to `scan.invalid.local.json` before it is replaced.
 
 ## Discovery and game API checks
 
-- The desktop app discovers Steam libraries from local Steam settings and known installation paths. Source discovery stays under direct project or checkout folders in each detected installation's `Silica-1283` and its `ClientMods` subfolder. It checks conventional Release DLL paths. A unique project identity or an SDK-default name corroborated by the matching Release DLL supports an automatic association. Ambiguous, nonstandard or missing locations appear in the report.
+- The desktop app finds Steam from the Windows registry and the standard Program Files folders, then reads Steam's library list. Automatic source discovery looks at direct project or checkout folders under a detected installation's `Silica-1283` folder and its `ClientMods` subfolder, a modding convention that most computers will not have. It checks conventional Release DLL paths. A unique project identity or an SDK-default name corroborated by the matching Release DLL supports an automatic association. Ambiguous, nonstandard or missing locations appear in the report.
+- Source, build output and Git are optional. Without any source or build output, their absence is not counted as a mod issue. Without Git, revision and worktree status are omitted.
 - Game assemblies are inspected as metadata without loading target code. When the evidence is authoritative, a referenced assembly, type, method or field absent from the game can be reported as a static incompatibility. The method check compares signatures, including return and parameter shapes, and the field check compares declared types. Common inherited and forwarded types are considered. An unresolved base or catalog entry leaves a warning.
 - Server checks use the installed Mono managed files. Client checks use generated IL2CPP wrappers and track the installed native DLL and global metadata. A loader record matching the native DLL hash is partial evidence. Wrapper findings remain provisional because that record does not attest the metadata and generated outputs.
 - The scanner checks the existence of method names in simple typed, named Harmony declarations. Overload choice, split and dynamic patch declarations, reflection lookups, native behavior and runtime semantics require other evidence. An API match describes the inspected metadata.
 
-For exceptions, create `scan.local.json` next to `App/` using the input format below. Explicit lists of Steam libraries and source roots replace their discovered defaults when populated. Explicit mod mappings take precedence, and other installed candidates are still discovered. A compatibility file is optional. Only add an outcome when there is owner-confirmed runtime evidence.
+Explicit mod mappings in `scan.local.json` take precedence, and other installed candidates are still discovered. A compatibility file is optional. Only add an outcome when there is owner-confirmed runtime evidence.
 
 ## Rebuild or run in a terminal
 
-To republish the desktop app from the repository root:
+To build the portable package from the repository root:
+
+```powershell
+.\publish-portable.ps1
+```
+
+It writes `dist/SilicaModInspector/` and `dist/SilicaModInspector-win-x64.zip`, without settings, scan history or debug data. The first run downloads the runtime packs from nuget.org. Set the script's `RuntimeVersion` to the latest .NET 10 patch before a release.
+
+For a local framework-dependent build that uses the installed .NET 10 Desktop Runtime:
 
 ```powershell
 dotnet publish -c Release desktop/Si.ModInspector.Desktop.csproj --self-contained false -o App
 ```
 
-The original console entry point still accepts one explicit configuration path and produces a text report. Its optional runtime classification is based on the configured compatibility records.
+The original console entry point still accepts one explicit configuration path and produces a text report. Its optional runtime classification is based on the configured compatibility records. Unlike the desktop app, it discovers nothing: it reads only what the configuration lists.
 
-Use the .NET 10 SDK and have Git on `PATH`. From the repository root in PowerShell, run:
+Use the .NET 10 SDK. The fixture tests also need Git on `PATH`. From the repository root in PowerShell, run:
 
 ```powershell
 dotnet build src/Si.ModInspector.csproj
@@ -47,7 +71,8 @@ Both JSON files use `schemaVersion: 1`. Copy the [scan example](examples/scan.ex
 | --- | --- |
 | `sourceRoots` | Array of trusted source directories |
 | `compiledOutputRoots` | Array of `{ "side": "...", "path": "..." }` entries for compiled DLL locations |
-| `steamLibraries` | Array of `steamapps` directories |
+| `steamLibraries` | Array of `steamapps` directories. The desktop app also accepts a library's parent folder or a standalone Silica folder, and adds these to what it discovers |
+| `clientInstallPath`, `dedicatedServerInstallPath` | Optional installation folders that replace discovery for that side |
 | `selectedManifests` | Optional per-side `{ "side": "...", "path": "..." }` selections |
 | `mods` | Optional mappings with `modId`, `displayLabel`, `side`, `assemblyName`, optional `projectPath`, `compiledPath`, `installedPath`, and `dependencies` entries with `dependencyId` and `path` |
 | `compatibilityFile` | Optional path to manually maintained compatibility records |
@@ -99,7 +124,9 @@ For MelonLoader 0.7.1, the Inspector includes nested folders and skips names sta
 - [Observations.cs](src/Observations.cs) defines the evidence the readers produce.
 - [SourceReader.cs](src/SourceReader.cs), [ProjectFile.cs](src/ProjectFile.cs) and [GitClient.cs](src/GitClient.cs) read projects and checkouts.
 - [ArtifactReader.cs](src/ArtifactReader.cs) hashes DLLs and reads managed metadata, including configured dependency files.
-- [SteamReader.cs](src/SteamReader.cs) and [KeyValues.cs](src/KeyValues.cs) read Steam app manifests.
+- [SteamReader.cs](src/SteamReader.cs) and [KeyValues.cs](src/KeyValues.cs) read Steam app manifests and selected installation folders.
+- [DesktopDiscovery.cs](src/DesktopDiscovery.cs) and [GameLocator.cs](src/GameLocator.cs) combine automatic discovery with manual locations. [PathSettings.cs](src/PathSettings.cs) saves them and [PathChecks.cs](src/PathChecks.cs) validates them.
+- [DesktopScan.cs](src/DesktopScan.cs) runs the desktop scan. [desktop/](desktop/) holds the Windows Forms windows.
 - [InventoryScanner.cs](src/InventoryScanner.cs) combines the readers, [InventoryReport.cs](src/InventoryReport.cs) lists their observations, [Comparison.cs](src/Comparison.cs) matches mods and classifies compatibility without file I/O, and [ComparisonReport.cs](src/ComparisonReport.cs) renders the mod sections.
 - [Application.cs](src/Application.cs) orchestrates input loading and the report.
 - [tests/](tests/) contains the fixture harness and its compiled [fixture project](tests/fixtures/ArtifactFixture/), and [examples/](examples/) contains synthetic inputs.

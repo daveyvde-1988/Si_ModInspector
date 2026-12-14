@@ -29,7 +29,8 @@ internal static class DesktopTests
             line.StartsWith(library, StringComparison.OrdinalIgnoreCase) || line.StartsWith(config, StringComparison.OrdinalIgnoreCase)).ToArray();
         var before = InputSnapshot();
 
-        var initial = DesktopScan.Run(repo, _ => { });
+        // No Steam folders: only the fixture library in the settings file is visible to these scans.
+        var initial = DesktopScan.Run(repo, _ => { }, steamRoots: []);
         var row = initial.Mods.Single();
         Require(!initial.Failed, initial.Report);
         Equal(row.Name, "ArtifactFixture", "automatically inventoried mod");
@@ -41,13 +42,13 @@ internal static class DesktopTests
             Require(File.Exists(Path.Combine(initialArchive, file)), $"Archive is missing {file}.");
         }
 
-        var repeated = DesktopScan.Run(repo, _ => { });
-        Equal(repeated.GameUpdates, "One side unchanged", "repeat build comparison");
+        var repeated = DesktopScan.Run(repo, _ => { }, steamRoots: []);
+        Equal(repeated.GameUpdates, "No build change", "repeat build comparison for a server-only installation");
         Require(before.SequenceEqual(InputSnapshot()), "Desktop scan changed inspected files.");
 
         var manifest = SteamTests.Install(fixture, "steamapps", "2738040", "Silica Dedicated Server", "104");
         File.AppendAllText(mod, "duplicate-overlay-bytes");
-        var changed = DesktopScan.Run(repo, _ => { });
+        var changed = DesktopScan.Run(repo, _ => { }, steamRoots: []);
         Contains(changed.GameUpdates, "103");
         Contains(changed.GameUpdates, "104");
         Contains(changed.Mods.Single().Details, "Installed DLL changed since last observed.");
@@ -81,7 +82,7 @@ internal static class DesktopTests
         using var fixture = new Fixture();
         var root = fixture.Folder("app");
         fixture.Write("app/scan.local.json", "{broken");
-        var result = DesktopScan.Run(root, _ => { });
+        var result = DesktopScan.Run(root, _ => { }, steamRoots: []);
         Require(result.Failed, "Broken config should be reported as a failed scan.");
         var archive = Directory.GetDirectories(result.ArchivePath).Single();
         Contains(File.ReadAllText(Path.Combine(archive, "results.txt")), "scan could not finish");

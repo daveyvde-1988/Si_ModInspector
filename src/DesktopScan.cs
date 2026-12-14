@@ -11,13 +11,20 @@ internal sealed record DesktopMod(
 
 internal sealed record DesktopResult(
     string ClientBuild, string ServerBuild, string GameUpdates, IReadOnlyList<DesktopMod> Mods,
-    string Report, string ArchivePath, bool Failed);
+    string Report, string ArchivePath, bool Failed)
+{
+    internal int PathWarnings { get; init; }
+    internal bool NoInstallation { get; init; }
+    internal CompiledOutputRoot[] AutomaticOutputs { get; init; } = [];
+}
 
 internal static class DesktopScan
 {
-    internal static DesktopResult Run(string repositoryRoot, Action<string> log)
+    /// <param name="dataRoot">Holds the settings file and the scan archive.</param>
+    /// <param name="steamRoots">Steam folders to discover libraries from. Null uses this computer's.</param>
+    internal static DesktopResult Run(string dataRoot, Action<string> log, IReadOnlyList<string>? steamRoots = null)
     {
-        var root = ScanFiles.Normalize(repositoryRoot);
+        var root = ScanFiles.Normalize(dataRoot);
         var started = DateTimeOffset.UtcNow;
         var activity = new StringBuilder();
         var report = new StringBuilder();
@@ -38,7 +45,7 @@ internal static class DesktopScan
         try
         {
             var history = archive?.Previous(Log).Where(old => !old.Failed).ToArray() ?? [];
-            var scan = Inspect(root, started, history, Log, report);
+            var scan = Inspect(root, started, history, steamRoots, Log, report);
             result = scan.Result;
             snapshot = scan.Snapshot;
         }
@@ -86,42 +93,67 @@ internal static class DesktopScan
     }
 
     private static (DesktopResult Result, HistorySnapshot Snapshot) Inspect(
-        string root, DateTimeOffset started, HistorySnapshot[] history, Action<string> log, StringBuilder report)
+        string root, DateTimeOffset started, HistorySnapshot[] history, IReadOnlyList<string>? steamRoots,
+        Action<string> log, StringBuilder report)
     {
         var findings = new List<EvidenceFinding>();
-        var local = Path.Combine(root, "scan.local.json");
+        var local = Path.Combine(root, SettingsStore.FileName);
         var configuration = File.Exists(local) ? InputReader.ReadConfiguration(local) : new ScanConfiguration { SchemaVersion = 1 };
-        if (configuration.SteamLibraries.Length == 0)
-        {
-            configuration = configuration with { SteamLibraries = DesktopDiscovery.SteamLibraries(findings) };
-        }
+        var automaticLibraries = DesktopDiscovery.SteamLibraries(findings, steamRoots);
 
         log("Finding the current Steam client and dedicated server builds.");
-        var gameRead = SteamReader.Read(configuration.SteamLibraries, configuration.SelectedManifests);
-        var games = gameRead.Items.ToArray();
-        findings.AddRange(gameRead.Findings);
+        var located = GameLocator.Locate(configuration, automaticLibraries);
+        var games = located.Games;
+        findings.AddRange(located.Findings);
         report.AppendLine("Silica Mod Inspector").AppendLine($"Scanned {started:u}").AppendLine();
         report.AppendLine("Game installations");
 
         foreach (var game in games)
         {
-            var line = $"{HistoryComparison.SideName(game.Side)} build {game.BuildId ?? "unavailable"}";
+            var side = HistoryComparison.SideName(game.Side);
+            var origin = Origin(located.Origins[game.Side]);
+            var line = game.InstallationPath is null
+                ? $"{side} not found ({origin})"
+                : $"{side} build {game.BuildId ?? "unknown"} ({origin})";
             report.AppendLine($"{line}  {Safe(game.InstallationPath ?? "")}");
             log(line);
+            if (game.InstallationPath is null && located.Origins[game.Side] == LocationOrigin.Automatic)
+            {
+                log($"If the {SteamReader.Label(game.Side)} is installed, select its folder under Configure paths.");
+            }
             findings.AddRange(game.Findings);
         }
 
-        if (configuration.SourceRoots.Length == 0)
-        {
-            configuration = configuration with { SourceRoots = DesktopDiscovery.SourceRoots(games, root, findings) };
-        }
+        var automaticSources = DesktopDiscovery.SourceRoots(games, root, findings);
+        var sourceRoots = automaticSources.Concat(configuration.SourceRoots.Select(ScanFiles.Normalize))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
-        foreach (var path in configuration.SourceRoots)
+        report.AppendLine().AppendLine("Search locations");
+        foreach (var library in automaticLibraries)
         {
+            report.AppendLine($"Steam library (automatic)  {Safe(library)}");
+        }
+        foreach (var location in configuration.SteamLibraries)
+        {
+            report.AppendLine($"Steam library or installation (manual)  {Safe(location)}");
+        }
+        foreach (var path in sourceRoots)
+        {
+            var origin = automaticSources.Contains(path, StringComparer.OrdinalIgnoreCase) ? "automatic" : "manual";
+            report.AppendLine($"Source folder ({origin})  {Safe(path)}");
             log($"Reading local source and Git state at {path}.");
         }
-        var sources = SourceReader.Read(configuration.SourceRoots, new GitClient());
+        foreach (var output in configuration.CompiledOutputRoots)
+        {
+            report.AppendLine($"{HistoryComparison.SideName(output.Side)} build output (manual)  {Safe(output.Path)}");
+        }
+
+        var sources = SourceReader.Read(sourceRoots, new GitClient());
         findings.AddRange(sources.Findings);
+        if (sources.Items.Any(source => source.Findings.Any(finding => finding.Code == "git-unavailable")))
+        {
+            log("Git is not available. Source revision and worktree status are omitted.");
+        }
         log($"Read {sources.Items.Count} source projects. Reading installed DLLs and configured build outputs.");
         var disk = ArtifactReader.Read(configuration, games);
         findings.AddRange(disk.Findings);
@@ -129,6 +161,17 @@ internal static class DesktopScan
         var mappings = DesktopDiscovery.AddMappings(configuration, disk.Artifacts.Where(item => item.Role == ArtifactRole.Installed).ToArray());
         var artifacts = DesktopDiscovery.FindBuilds(mappings, sources.Items, disk.Artifacts.ToArray());
         log($"Found {mappings.Length} mod candidates and {artifacts.Count(item => item.Role == ArtifactRole.Compiled)} compiled DLLs.");
+
+        // Source and build output are optional. Their absence is only worth flagging for someone who has some.
+        var developerEvidence = sources.Items.Count > 0 || configuration.SourceRoots.Length > 0
+            || configuration.CompiledOutputRoots.Length > 0 || configuration.Mods.Length > 0
+            || artifacts.Any(item => item.Role == ArtifactRole.Compiled);
+        if (!developerEvidence)
+        {
+            var note = "No local mod source or build output was found. Both are optional. Installed DLLs and game API references are inspected.";
+            report.AppendLine(note);
+            log(note);
+        }
 
         var records = Array.Empty<CompatibilityRecord>();
         if (configuration.CompatibilityFile is { } baseline)
@@ -210,8 +253,8 @@ internal static class DesktopScan
         }
 
         // If Steam changed the selected build while files were being inspected, do not advance that side's history.
-        var rechecked = SteamReader.Read(configuration.SteamLibraries, configuration.SelectedManifests);
-        var unstable = games.Where(game => !rechecked.Items.Any(check => game.Side == check.Side
+        var rechecked = GameLocator.Locate(configuration, automaticLibraries);
+        var unstable = games.Where(game => !rechecked.Games.Any(check => game.Side == check.Side
             && game.BuildId == check.BuildId && game.InstallationPath == check.InstallationPath)).Select(game => game.Side).ToHashSet();
         foreach (var side in unstable)
         {
@@ -223,7 +266,7 @@ internal static class DesktopScan
         var snapshot = new HistorySnapshot(1, started, [.. state], false);
         var changes = HistoryComparison.Compare(snapshot, history);
         var mods = rows.Select(row => Present(row.Side, row.Match, row.Api, row.Dependencies,
-                row.Trustworthy, unstable.Contains(row.Side), records.Length > 0, changes))
+                row.Trustworthy, unstable.Contains(row.Side), records.Length > 0, developerEvidence, changes))
             .OrderByDescending(mod => mod.Severity).ThenBy(mod => mod.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(mod => mod.Side, StringComparer.Ordinal).ToArray();
 
@@ -258,11 +301,24 @@ internal static class DesktopScan
                 log(text);
             }
         }
-        return (new(Build(SilicaSide.Client), Build(SilicaSide.DedicatedServer), changes.Builds, mods, "", "",
-            state.All(side => side.Build is null)), snapshot);
+        var failed = games.All(game => game.InstallationPath is null || unstable.Contains(game.Side));
+        var result = new DesktopResult(Build(SilicaSide.Client), Build(SilicaSide.DedicatedServer), changes.Builds,
+            mods, "", "", failed)
+        {
+            PathWarnings = findings.Where(finding => GameLocator.IsPathWarning(finding.Code)).Distinct().Count(),
+            NoInstallation = games.All(game => game.InstallationPath is null),
+            AutomaticOutputs = [.. artifacts.Where(item => item.Role == ArtifactRole.Compiled)
+                .Select(item => new CompiledOutputRoot { Side = item.Side, Path = Path.GetDirectoryName(item.Path)! })
+                .Where(output => !configuration.CompiledOutputRoots.Any(manual => manual.Side == output.Side && IsIn(manual.Path, output.Path)))
+                .Distinct().OrderBy(output => output.Path, StringComparer.OrdinalIgnoreCase)]
+        };
+        return (result, snapshot);
 
-        string Build(SilicaSide side) => state.First(item => item.Side == side).Build ?? "Unavailable";
+        string Build(SilicaSide side) => state.First(item => item.Side == side).Build
+            ?? (games.First(game => game.Side == side).InstallationPath is null ? "Not detected" : "Build unknown");
     }
+
+    private static string Origin(LocationOrigin origin) => origin == LocationOrigin.Manual ? "manual" : "automatic";
 
     private static FileEvidence[] CollectDependencies(
         GameObservation game, ModMatch match, IReadOnlyList<string> references, IReadOnlySet<string> expectedGameAssemblies,
@@ -322,7 +378,7 @@ internal static class DesktopScan
 
     private static DesktopMod Present(
         SilicaSide side, ModMatch match, ApiInspection api, FileEvidence[] dependencies, bool authoritative,
-        bool unstable, bool manualRecords, HistoryChanges changes)
+        bool unstable, bool manualRecords, bool developerEvidence, HistoryChanges changes)
     {
         var mod = match.Mapping.DisplayLabel;
         var installed = match.Installed.Artifact;
@@ -358,7 +414,7 @@ internal static class DesktopScan
             Raise(DesktopSeverity.Warning, "Release and installed DLLs differ.", "Check the intended deployment");
         }
 
-        if (source is null || compiled is null)
+        if (developerEvidence && (source is null || compiled is null))
         {
             Raise(match.Source.Basis == MatchBasis.Ambiguous || match.Compiled.Basis == MatchBasis.Ambiguous
                 ? DesktopSeverity.Warning : DesktopSeverity.Unavailable, sourceLabel + ".", "Check the source or Release location");

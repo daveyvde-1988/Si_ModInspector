@@ -65,6 +65,7 @@ internal static partial class DesktopGameApi
             var trustworthy = complete && game.BuildId is not null;
             return new([.. files], [], [.. expected], complete, trustworthy,
                 trustworthy ? "Managed assemblies in the detected Steam server installation."
+                : complete ? "Server managed assemblies were read, but the build ID is unknown, so results are provisional."
                 : "Server managed assembly evidence is incomplete.");
         }
 

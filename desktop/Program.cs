@@ -6,11 +6,11 @@ internal static class Program
     private static void Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
-        var root = ResolveRepositoryRoot(args);
+        var root = ResolveDataRoot(args);
         System.Windows.Forms.Application.Run(new InspectorForm(root));
     }
 
-    private static string ResolveRepositoryRoot(string[] args)
+    private static string ResolveDataRoot(string[] args)
     {
         if (args.Length == 2 && args[0].Equals("--root", StringComparison.OrdinalIgnoreCase)
             && Path.IsPathFullyQualified(args[1]))
@@ -18,10 +18,7 @@ internal static class Program
             return Path.GetFullPath(args[1]);
         }
 
-        // Published deployments place the executable in <repository>/App. This path is
-        // independent of the current working directory, including Explorer launches.
-        var appDirectory = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var parent = Directory.GetParent(appDirectory)?.FullName;
-        return parent ?? appDirectory;
+        // Independent of the current working directory, including Explorer and shortcut launches.
+        return DesktopDiscovery.DataRoot(AppContext.BaseDirectory);
     }
 }

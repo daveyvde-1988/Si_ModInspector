@@ -43,6 +43,8 @@ internal static class InputReader
                 Path = ResolvePath(entry.Path, directory)
             }).ToArray(),
             SteamLibraries = configuration.SteamLibraries.Select(p => ResolvePath(p, directory)).ToArray(),
+            ClientInstallPath = ResolveOptionalPath(configuration.ClientInstallPath, directory),
+            DedicatedServerInstallPath = ResolveOptionalPath(configuration.DedicatedServerInstallPath, directory),
             SelectedManifests = configuration.SelectedManifests.Select(entry => entry with
             {
                 Path = ResolvePath(entry.Path, directory)

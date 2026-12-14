@@ -5,25 +5,43 @@ namespace Si.ModInspector;
 
 internal static class DesktopDiscovery
 {
-    internal static string[] SteamLibraries(List<EvidenceFinding> findings)
+    /// <summary>
+    /// The folder that holds settings and scan history: the application folder, except for a source
+    /// checkout's published App folder, which keeps them at the repository root.
+    /// </summary>
+    internal static string DataRoot(string applicationDirectory)
     {
-        var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var steam = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam");
-        AddSteam(steam);
-        AddLibrary(@"D:\SteamLibrary\steamapps");
+        var application = Path.TrimEndingDirectorySeparator(Path.GetFullPath(applicationDirectory));
+        return Path.GetFileName(application).Equals("App", StringComparison.OrdinalIgnoreCase)
+            && Path.GetDirectoryName(application) is { } parent
+            && File.Exists(Path.Combine(parent, "desktop", "Si.ModInspector.Desktop.csproj"))
+                ? parent
+                : application;
+    }
+
+    /// <summary>Steam client folders known to Windows on this computer.</summary>
+    internal static string[] SteamRoots(List<EvidenceFinding> findings)
+    {
+        var roots = new List<string>();
+        foreach (var folder in new[] { Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.ProgramFiles })
+        {
+            roots.Add(Path.Combine(Environment.GetFolderPath(folder), "Steam"));
+        }
+
         if (OperatingSystem.IsWindows())
         {
             foreach (var (key, name) in new[]
             {
                 (@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath"),
-                (@"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath")
+                (@"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+                (@"HKEY_LOCAL_MACHINE\SOFTWARE\Valve\Steam", "InstallPath")
             })
             {
                 try
                 {
                     if (Registry.GetValue(key, name, null) is string directory)
                     {
-                        AddSteam(directory);
+                        roots.Add(directory);
                     }
                 }
                 catch (Exception ex) when (ScanFiles.IsAccessError(ex))
@@ -31,6 +49,18 @@ internal static class DesktopDiscovery
                     findings.Add(new("steam-discovery", $"Cannot read Steam registry location: {ex.Message}"));
                 }
             }
+        }
+
+        return [.. roots];
+    }
+
+    /// <summary>The library folders of each Steam installation, including those Steam lists elsewhere.</summary>
+    internal static string[] SteamLibraries(List<EvidenceFinding> findings, IReadOnlyList<string>? steamRoots = null)
+    {
+        var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var steam in steamRoots ?? SteamRoots(findings))
+        {
+            AddSteam(steam);
         }
 
         return [.. roots.Order(StringComparer.OrdinalIgnoreCase)];
@@ -85,6 +115,7 @@ internal static class DesktopDiscovery
         }
     }
 
+    /// <summary>Checkouts found by convention under the detected installations. Users can add others.</summary>
     internal static string[] SourceRoots(IReadOnlyList<GameObservation> games, string inspectorRoot, List<EvidenceFinding> findings)
     {
         var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -95,7 +126,6 @@ internal static class DesktopDiscovery
             AddCheckouts(Path.Combine(modding, "ClientMods"));
         }
 
-        // Additional standalone checkouts can be supplied with sourceRoots in scan.local.json.
         return [.. roots.Order(StringComparer.OrdinalIgnoreCase)];
 
         void AddCheckouts(string directory)

@@ -6,6 +6,8 @@ internal sealed record ScanConfiguration
     public string[] SourceRoots { get; init; } = [];
     public CompiledOutputRoot[] CompiledOutputRoots { get; init; } = [];
     public string[] SteamLibraries { get; init; } = [];
+    public string? ClientInstallPath { get; init; }
+    public string? DedicatedServerInstallPath { get; init; }
     public SteamManifestSelection[] SelectedManifests { get; init; } = [];
     public ModMapping[] Mods { get; init; } = [];
     public string? CompatibilityFile { get; init; }

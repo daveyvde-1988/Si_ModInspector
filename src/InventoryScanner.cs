@@ -7,12 +7,13 @@ internal static class InventoryScanner
     {
         var sources = SourceReader.Read(configuration.SourceRoots, git ?? new GitClient());
         var games = SteamReader.Read(configuration.SteamLibraries, configuration.SelectedManifests);
-        var artifacts = ArtifactReader.Read(configuration, games.Items);
+        var installations = SteamReader.ApplyInstallPaths(games.Items, configuration);
+        var artifacts = ArtifactReader.Read(configuration, installations);
         return new(
             sources.Items,
             artifacts.Artifacts,
             artifacts.Dependencies,
-            games.Items,
+            installations,
             [.. sources.Findings, .. games.Findings, .. artifacts.Findings]);
     }
 }

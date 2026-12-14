@@ -108,6 +108,7 @@ internal static class HistoryComparison
         var summary = new List<string>();
         var buildChanges = new List<string>();
         var comparableBuilds = 0;
+        var observedBuilds = 0;
         var byMod = new Dictionary<(SilicaSide, string), string[]>();
 
         foreach (var side in current.Sides)
@@ -117,6 +118,7 @@ internal static class HistoryComparison
                 continue;
             }
 
+            observedBuilds++;
             var previous = history.Where(snapshot => !snapshot.Failed).SelectMany(snapshot => snapshot.Sides).Where(old =>
                 old.Side == side.Side && old.Build is not null
                 && string.Equals(old.Installation, side.Installation, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -233,12 +235,10 @@ internal static class HistoryComparison
         }
 
         return new(buildChanges.Count > 0 ? string.Join("; ", buildChanges)
-                : comparableBuilds switch
-                {
-                    2 => "No build change",
-                    1 => "One side unchanged",
-                    _ => "Awaiting repeat scan"
-                }, [.. summary], byMod);
+                // A client-only or server-only computer has nothing to compare on the other side.
+                : comparableBuilds == 0 ? "Awaiting repeat scan"
+                : comparableBuilds == observedBuilds ? "No build change"
+                : "One side unchanged", [.. summary], byMod);
     }
 
     private static HashSet<string> ChangedFiles(FileEvidence[] old, FileEvidence[] current)

@@ -64,7 +64,8 @@ internal static class SteamReader
         {
             var listed = string.Join("; ", candidates.Select(candidate => candidate.Path));
             return Unresolved(side, null, "manifest-ambiguous",
-                $"Several manifests exist for app {appId}; select one with selectedManifests: {listed}");
+                $"Several manifests exist for app {appId}; choose the {Label(side)} folder under Configure paths " +
+                $"(or use selectedManifests): {listed}");
         }
 
         var (manifest, bytes, moved, error) = candidates[0];
@@ -81,24 +82,7 @@ internal static class SteamReader
         string manifestAppId, installDirectory, buildId;
         try
         {
-            var root = KeyValues.Parse(Encoding.UTF8.GetString(bytes));
-            if (root is not [{ Children: { } state } only] || !only.Key.Equals("AppState", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidDataException("Expected a single top-level AppState block.");
-            }
-
-            manifestAppId = Required(state, "appid");
-            installDirectory = Required(state, "installdir");
-            buildId = Required(state, "buildid");
-            if (!IsPositiveNumber(manifestAppId) || !IsPositiveNumber(buildId))
-            {
-                throw new InvalidDataException("appid and buildid must be positive decimal numbers.");
-            }
-
-            if (installDirectory is "" or "." or ".." || installDirectory.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-            {
-                throw new InvalidDataException("installdir must be a single directory name.");
-            }
+            (manifestAppId, installDirectory, buildId) = ParseManifest(bytes);
         }
         catch (InvalidDataException ex)
         {
@@ -124,13 +108,152 @@ internal static class SteamReader
         }
 
         var findings = new List<EvidenceFinding>();
+        CheckModsDirectory(installation, findings);
+        return new(side, appId, manifest, installation, buildId, findings);
+    }
+
+    /// <summary>Replaces the discovered observation for each side that has a user-selected installation folder.</summary>
+    internal static GameObservation[] ApplyInstallPaths(IReadOnlyList<GameObservation> games, ScanConfiguration configuration) =>
+        [.. games.Select(game => SelectedFolder(configuration, game.Side) is { } folder ? ReadInstallation(game.Side, folder) : game)];
+
+    internal static string? SelectedFolder(ScanConfiguration configuration, SilicaSide side) =>
+        side == SilicaSide.Client ? configuration.ClientInstallPath : configuration.DedicatedServerInstallPath;
+
+    internal static string Label(SilicaSide side) => side == SilicaSide.Client ? "client" : "dedicated server";
+
+    /// <summary>
+    /// Observes an installation folder chosen by the user. The build ID comes from a Steam manifest that
+    /// describes that folder. A folder without one is still inspected, with an unknown build.
+    /// </summary>
+    internal static GameObservation ReadInstallation(SilicaSide side, string folder)
+    {
+        var label = Label(side);
+        if (!Path.IsPathFullyQualified(folder))
+        {
+            return Rejected("installation-path-invalid", $"The selected {label} folder is not a full path.");
+        }
+
+        var installation = ScanFiles.Normalize(folder);
+        if (!Directory.Exists(installation))
+        {
+            return Rejected("installation-path-missing", $"The selected {label} folder was not found.");
+        }
+
+        if (!File.Exists(Path.Combine(installation, "Silica.exe")))
+        {
+            return Rejected("installation-path-invalid", $"The selected {label} folder does not contain Silica.exe.");
+        }
+
+        var other = side == SilicaSide.Client ? SilicaSide.DedicatedServer : SilicaSide.Client;
+        var manifest = DescribingManifest(side, installation);
+        if (manifest is null && InstallationSide(installation) == other)
+        {
+            return Rejected("installation-path-wrong-side",
+                $"The selected {label} folder holds a Silica {Label(other)} installation.");
+        }
+
+        var findings = new List<EvidenceFinding>();
+        if (manifest is null)
+        {
+            findings.Add(new("installation-build-unknown",
+                $"No Steam app manifest describes the selected {label} folder, so its build ID is unknown.", installation));
+        }
+        CheckModsDirectory(installation, findings);
+        return new(side, AppId(side), manifest?.Path, installation, manifest?.BuildId, findings);
+
+        GameObservation Rejected(string code, string message) =>
+            new(side, AppId(side), null, null, null, [new(code, message, folder)]);
+    }
+
+    /// <summary>Identifies which side a folder holds, from its Steam manifest or its game files.</summary>
+    internal static SilicaSide? InstallationSide(string installation)
+    {
+        var client = DescribingManifest(SilicaSide.Client, installation) is not null;
+        var server = DescribingManifest(SilicaSide.DedicatedServer, installation) is not null;
+        if (client != server)
+        {
+            return client ? SilicaSide.Client : SilicaSide.DedicatedServer;
+        }
+
+        // The client ships native IL2CPP code. The dedicated server ships managed Mono assemblies.
+        return File.Exists(Path.Combine(installation, "GameAssembly.dll")) ? SilicaSide.Client
+            : File.Exists(Path.Combine(installation, "Silica_Data", "Managed", "SilicaCore.dll")) ? SilicaSide.DedicatedServer
+            : null;
+    }
+
+    private static (string Path, string BuildId)? DescribingManifest(SilicaSide side, string installation)
+    {
+        var name = $"appmanifest_{AppId(side)}.acf";
+        var parent = Path.GetDirectoryName(installation);
+        var library = parent is not null && Path.GetFileName(parent).Equals("common", StringComparison.OrdinalIgnoreCase)
+            ? Path.GetDirectoryName(parent)
+            : null;
+
+        // SteamCMD keeps the manifest inside the installation. A Steam library keeps it two levels up
+        // and names the folder it describes.
+        var candidates = new List<(string Path, string? Folder)> { (Path.Combine(installation, "steamapps", name), null) };
+        if (library is not null)
+        {
+            candidates.Add((Path.Combine(library, name), Path.GetFileName(installation)));
+        }
+
+        foreach (var (path, folder) in candidates)
+        {
+            try
+            {
+                if (!File.Exists(path))
+                {
+                    continue;
+                }
+
+                var (content, changed) = ScanFiles.ReadStable(path, MaximumBytes);
+                var (appId, directory, buildId) = ParseManifest(content);
+                if (!changed && appId == AppId(side)
+                    && (folder is null || directory.Equals(folder, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return (path, buildId);
+                }
+            }
+            catch (Exception ex) when (ScanFiles.IsAccessError(ex) || ex is InvalidDataException)
+            {
+                // An unreadable manifest cannot describe the folder.
+            }
+        }
+
+        return null;
+    }
+
+    private static (string AppId, string InstallDirectory, string BuildId) ParseManifest(byte[] content)
+    {
+        var root = KeyValues.Parse(Encoding.UTF8.GetString(content));
+        if (root is not [{ Children: { } state } only] || !only.Key.Equals("AppState", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("Expected a single top-level AppState block.");
+        }
+
+        var appId = Required(state, "appid");
+        var installDirectory = Required(state, "installdir");
+        var buildId = Required(state, "buildid");
+        if (!IsPositiveNumber(appId) || !IsPositiveNumber(buildId))
+        {
+            throw new InvalidDataException("appid and buildid must be positive decimal numbers.");
+        }
+
+        if (installDirectory is "" or "." or ".." || installDirectory.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            throw new InvalidDataException("installdir must be a single directory name.");
+        }
+
+        return (appId, installDirectory, buildId);
+    }
+
+    private static void CheckModsDirectory(string installation, List<EvidenceFinding> findings)
+    {
         var mods = Path.Combine(installation, "Mods");
         if (!Directory.Exists(mods))
         {
             findings.Add(new("mods-directory-missing", "The installation has no Mods directory.", mods));
         }
-
-        return new(side, appId, manifest, installation, buildId, findings);
     }
 
     private static GameObservation Unresolved(SilicaSide side, string? manifest, string code, string message) =>

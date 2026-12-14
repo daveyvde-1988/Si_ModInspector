@@ -11,7 +11,7 @@ internal sealed class InspectorForm : Form
     private static readonly Color Accent = Color.FromArgb(32, 112, 145);
     private static readonly Color Background = Color.FromArgb(245, 248, 250);
 
-    private readonly string _repositoryRoot;
+    private readonly string _dataRoot;
     private readonly Label _clientBuild = new();
     private readonly Label _serverBuild = new();
     private readonly Label _updateState = new();
@@ -24,12 +24,13 @@ internal sealed class InspectorForm : Form
     private readonly Button _rescan = new();
     private readonly Button _copy = new();
     private readonly Button _openArchive = new();
+    private readonly Button _configure = new();
     private DesktopResult? _lastResult;
     private bool _scanning;
 
-    internal InspectorForm(string repositoryRoot)
+    internal InspectorForm(string dataRoot)
     {
-        _repositoryRoot = repositoryRoot;
+        _dataRoot = dataRoot;
         Text = "Silica Mod Inspector";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(920, 660);
@@ -90,7 +91,9 @@ internal sealed class InspectorForm : Form
         _openArchive.Text = "Open archive";
         _openArchive.Enabled = false;
         _openArchive.Click += (_, _) => OpenArchive();
-        foreach (var button in new[] { _rescan, _copy, _openArchive })
+        _configure.Text = "Configure paths";
+        _configure.Click += async (_, _) => await ConfigurePathsAsync();
+        foreach (var button in new[] { _rescan, _copy, _openArchive, _configure })
         {
             button.AutoSize = true;
             button.Height = 34;
@@ -233,7 +236,7 @@ internal sealed class InspectorForm : Form
         _progress.MarqueeAnimationSpeed = 30;
         try
         {
-            var result = await Task.Run(() => DesktopScan.Run(_repositoryRoot, message =>
+            var result = await Task.Run(() => DesktopScan.Run(_dataRoot, message =>
                 BeginInvoke(new Action(() => SetLog(message)))));
             _lastResult = result;
             _grid.DataSource = result.Mods.ToList();
@@ -242,7 +245,10 @@ internal sealed class InspectorForm : Form
             _updateState.Text = result.GameUpdates;
             _modCount.Text = result.Mods.Count.ToString();
             _issueCount.Text = result.Mods.Count(m => m.Severity is DesktopSeverity.Warning or DesktopSeverity.Incompatible).ToString();
-            _scanState.Text = result.Failed ? "Scan finished with errors. Review findings and log." : "Scan complete. Static results do not prove runtime compatibility.";
+            _scanState.Text = result.NoInstallation ? "No Silica installation was found. Use Configure paths to select its folder."
+                : result.Failed ? "Scan finished with errors. Review findings and log."
+                : result.PathWarnings > 0 ? $"Scan complete with {result.PathWarnings} path warning(s). See the scan log or Configure paths."
+                : "Scan complete. Static results do not prove runtime compatibility.";
 
             _openArchive.Enabled = !string.IsNullOrWhiteSpace(result.ArchivePath) && Directory.Exists(result.ArchivePath);
             _copy.Enabled = !string.IsNullOrWhiteSpace(result.Report);
@@ -263,9 +269,27 @@ internal sealed class InspectorForm : Form
         }
     }
 
+    private async Task ConfigurePathsAsync()
+    {
+        if (_scanning) return;
+        try
+        {
+            using var dialog = new PathSettingsForm(_dataRoot, _lastResult?.AutomaticOutputs ?? []);
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        }
+        catch (Exception ex) when (ScanFiles.IsAccessError(ex))
+        {
+            SetLog($"Could not open path settings: {ex.Message}");
+            return;
+        }
+
+        await ScanAsync();
+    }
+
     private void SetControlsBusy(bool busy)
     {
         _rescan.Enabled = !busy;
+        _configure.Enabled = !busy;
         _copy.Enabled = !busy && _lastResult is not null && !string.IsNullOrWhiteSpace(_lastResult.Report);
         _openArchive.Enabled = !busy && _lastResult is not null && Directory.Exists(_lastResult.ArchivePath);
     }
