@@ -4,7 +4,7 @@ A read-only Windows tool for checking which installed Silica mods need attention
 
 ## Download and run
 
-The portable package is `SilicaModInspector-win-x64.zip`, built with [publish-portable.ps1](publish-portable.ps1). Extract it to a writable folder and double-click `Si.ModInspector.Desktop.exe`. It contains the .NET runtime, so users need neither .NET nor Git. Its [end-user notes](portable/README.txt) are included in the ZIP. The executable is not code-signed, so Windows SmartScreen can warn about a downloaded copy.
+Download `SilicaModInspector-win-x64.zip` from the [latest release](https://github.com/daveyvde-1988/Si_ModInspector/releases/latest). The portable package is built with [publish-portable.ps1](publish-portable.ps1). Extract it to a writable folder and double-click `Si.ModInspector.Desktop.exe`. It contains the .NET runtime, so users need neither .NET nor Git. Its [end-user notes](portable/README.txt) are included in the ZIP. The executable is not code-signed, so Windows SmartScreen can warn about a downloaded copy.
 
 The app starts a background scan automatically and can be launched from any working directory. The summary shows both builds, changes since a comparable scan, the number of mod candidates and how many have warnings or confirmed issues. Double-click a row to see source, DLL hashes, API findings, dependencies and historical changes. Use **Rescan**, **Copy results**, **Open archive** or **Configure paths** from the main window.
 
